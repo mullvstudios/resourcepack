@@ -126,10 +126,11 @@ jobs:
             local response
             response=$(mktemp)
 
-            http_code=$(curl -sS -w "%{http_code}" -o "$response" \
+            http_code=$(curl -sSL -w "%{http_code}" -o "$response" \
               "${API_BASE}/files/contents?file=${encoded}" \
               -H "Authorization: Bearer ${PELICAN_API_KEY}" \
-              -H "Accept: text/plain")
+              -H "Accept: application/json" \
+              -H "Content-Type: application/json")
 
             if [ "$http_code" -lt 200 ] || [ "$http_code" -ge 300 ]; then
               echo "ERROR: Failed to read '${file_path}' (HTTP ${http_code})" >&2
@@ -150,10 +151,11 @@ jobs:
             encoded=$(urlencode "$file_path")
 
             local http_code
-            http_code=$(curl -sS -w "%{http_code}" -o /dev/null \
+            http_code=$(curl -sSL -w "%{http_code}" -o /dev/null \
               "${API_BASE}/files/write?file=${encoded}" \
               -X POST \
               -H "Authorization: Bearer ${PELICAN_API_KEY}" \
+              -H "Accept: application/json" \
               -H "Content-Type: text/plain" \
               --data-binary "@${content_file}")
 
@@ -167,10 +169,11 @@ jobs:
           pelican_command() {
             local cmd="$1"
             local http_code
-            http_code=$(curl -sS -w "%{http_code}" -o /dev/null \
+            http_code=$(curl -sSL -w "%{http_code}" -o /dev/null \
               "${API_BASE}/command" \
               -X POST \
               -H "Authorization: Bearer ${PELICAN_API_KEY}" \
+              -H "Accept: application/json" \
               -H "Content-Type: application/json" \
               -d "{\"command\": \"${cmd}\"}")
 
