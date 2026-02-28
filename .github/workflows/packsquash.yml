@@ -69,6 +69,49 @@ jobs:
           echo "### R2 Upload" >> "$GITHUB_STEP_SUMMARY"
           echo "✅ \`pack.zip\` uploaded to R2 bucket \`${R2_BUCKET}\`" >> "$GITHUB_STEP_SUMMARY"
 
+      # ════════════════════════════════════════════════════════════════
+      #  Purge Cloudflare CDN cache for pack.zip
+      # ════════════════════════════════════════════════════════════════
+      #
+      #  Required secrets:
+      #    CLOUDFLARE_ZONE_ID   – Zone ID (found on your domain's overview page)
+      #    CLOUDFLARE_API_TOKEN – API token with "Cache Purge" permission
+      #
+      #  Required variable:
+      #    RESOURCE_PACK_URL    – Public URL of pack.zip
+      #                           (e.g. https://resourcepack.mullv.studio/pack.zip)
+      #
+      # ════════════════════════════════════════════════════════════════
+      - name: Purge Cloudflare cache
+        env:
+          CLOUDFLARE_ZONE_ID: ${{ secrets.CLOUDFLARE_ZONE_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          PACK_URL: ${{ vars.RESOURCE_PACK_URL || 'https://resourcepack.mullv.studio/pack.zip' }}
+        run: |
+          echo "Purging Cloudflare cache for ${PACK_URL}..."
+          HTTP_CODE=$(curl -sSL -w "%{http_code}" -o /tmp/cf_response.json \
+            -X POST \
+            "https://api.cloudflare.com/client/v4/zones/${CLOUDFLARE_ZONE_ID}/purge_cache" \
+            -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
+            -H "Content-Type: application/json" \
+            --data "{\"files\":[\"${PACK_URL}\"]}")
+
+          if [ "$HTTP_CODE" -ge 200 ] && [ "$HTTP_CODE" -lt 300 ]; then
+            echo "✅ Cache purged successfully."
+          else
+            echo "⚠️ Cache purge returned HTTP ${HTTP_CODE}:"
+            cat /tmp/cf_response.json
+            echo ""
+            echo "The pack was still uploaded — players may need to wait for cache TTL to expire."
+          fi
+
+          echo "### Cloudflare Cache Purge" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$HTTP_CODE" -ge 200 ] && [ "$HTTP_CODE" -lt 300 ]; then
+            echo "✅ Cache purged for \`${PACK_URL}\`" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "⚠️ Cache purge failed (HTTP ${HTTP_CODE}) — pack may be stale until TTL expires" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Create release
         uses: softprops/action-gh-release@v2
         with:

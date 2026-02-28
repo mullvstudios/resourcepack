@@ -439,8 +439,8 @@
     {
       "type": "bitmap",
       "file": "mullv:ui/icons/logo/logo1.png",
-      "ascent": 30,
-      "height": 30,
+      "ascent": 128,
+      "height": 59,
       "chars": [""]
     },
     {
