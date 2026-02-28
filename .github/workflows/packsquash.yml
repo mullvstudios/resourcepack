@@ -226,8 +226,7 @@ jobs:
           echo "ForcePack config deployed successfully."
           echo ""
           echo "  Updated [global-pack] hash:"
-          awk '/^\[global-pack\][[:space:]]*$/{s=1} /^\[/ &&
- !/^\[global-pack\][[:space:]]*$/{s=0} s && /^[[:space:]]*hash[[:space:]]*=/' "${WORK_DIR}/config.toml" | sed 's/^/    /'
+          awk '/^\[global-pack\][[:space:]]*$/{s=1} /^\[/ && !/^\[global-pack\][[:space:]]*$/{s=0} s && /^[[:space:]]*hash[[:space:]]*=/' "${WORK_DIR}/config.toml" | sed 's/^/    /'
           echo ""
 
           # ──────────────────────────────────────────
