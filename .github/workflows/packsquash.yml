@@ -76,8 +76,8 @@ jobs:
       #    PELICAN_PANEL_URL     – Your panel URL (e.g. https://panel.example.com)
       #    PELICAN_API_KEY       – Client API key (Account → API Credentials)
       #    PELICAN_SERVER_UUID   – Server UUID (full UUID from the panel URL)
-      #    FORCEPACK_CONFIG_PATH – Path to ForcePack config.yml inside container
-      #                            (e.g. /plugins/ForcePack/config.yml)
+      #    FORCEPACK_CONFIG_PATH – Path to ForcePack config.toml inside container
+      #                            (default: /plugins/forcepack/config.toml)
       #
       #  Required variable (Settings → Secrets and variables → Variables):
       #    AUTO_DEPLOY_ENABLED – Set to 'true' to enable deployment
@@ -101,7 +101,7 @@ jobs:
 
           PANEL="${PELICAN_PANEL_URL%/}"
           API_BASE="${PANEL}/api/client/servers/${PELICAN_SERVER_UUID}"
-          FORCEPACK_PATH="${FORCEPACK_PATH:-/plugins/ForcePack/config.yml}"
+          FORCEPACK_PATH="${FORCEPACK_PATH:-/plugins/forcepack/config.toml}"
 
           echo "=== ForcePack – Pelican Panel Deploy ==="
           echo "Pack URL:  $PACK_URL"
@@ -188,26 +188,35 @@ jobs:
           trap 'rm -rf "$WORK_DIR"' EXIT
 
           # ──────────────────────────────────────────
-          #  Update ForcePack config.yml
+          #  Update ForcePack config.toml
           # ──────────────────────────────────────────
           echo "Reading ForcePack config: ${FORCEPACK_PATH}..."
-          pelican_read_file "$FORCEPACK_PATH" > "${WORK_DIR}/config.yml"
+          pelican_read_file "$FORCEPACK_PATH" > "${WORK_DIR}/config.toml"
 
-          echo "Patching urls and hashes..."
+          echo "Patching [global-pack] url and hash..."
 
-          # ForcePack uses YAML lists:
-          #   urls: ["https://example.com/pack.zip"]
-          #   hashes: ["ABCDEF1234567890..."]
-          sed -i "s|urls:.*|urls: [\"${PACK_URL}\"]|" "${WORK_DIR}/config.yml"
-          sed -i "s|hashes:.*|hashes: [\"${PACK_SHA1}\"]|" "${WORK_DIR}/config.yml"
+          # Use awk to only replace url/hash inside the [global-pack] section,
+          # leaving [unload-pack], [servers.*], [groups.*] etc. untouched.
+          awk -v new_url="$PACK_URL" -v new_hash="$PACK_SHA1" '
+            /^\[global-pack\][[:space:]]*$/ { in_section=1 }
+            /^\[/ && !/^\[global-pack\][[:space:]]*$/ { in_section=0 }
+            in_section && /^[[:space:]]*url[[:space:]]*=/ {
+              sub(/url[[:space:]]*=.*/, "url = \"" new_url "\"")
+            }
+            in_section && /^[[:space:]]*hash[[:space:]]*=/ {
+              sub(/hash[[:space:]]*=.*/, "hash = \"" new_hash "\"")
+            }
+            { print }
+          ' "${WORK_DIR}/config.toml" > "${WORK_DIR}/config.toml.tmp"
+          mv "${WORK_DIR}/config.toml.tmp" "${WORK_DIR}/config.toml"
 
           echo "Writing ForcePack config..."
-          pelican_write_file "$FORCEPACK_PATH" "${WORK_DIR}/config.yml"
+          pelican_write_file "$FORCEPACK_PATH" "${WORK_DIR}/config.toml"
 
           echo "ForcePack config deployed successfully."
           echo ""
-          echo "  Updated values:"
-          grep -E '^\s*(urls|hashes):' "${WORK_DIR}/config.yml" | sed 's/^/    /'
+          echo "  Updated [global-pack] values:"
+          awk '/^\[global-pack\][[:space:]]*$/{s=1} /^\[/ && !/^\[global-pack\][[:space:]]*$/{s=0} s && /^[[:space:]]*(url|hash)[[:space:]]*=/' "${WORK_DIR}/config.toml" | sed 's/^/    /'
           echo ""
 
           # ──────────────────────────────────────────
