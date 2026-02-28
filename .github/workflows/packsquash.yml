@@ -83,7 +83,7 @@ jobs:
       #    AUTO_DEPLOY_ENABLED – Set to 'true' to enable deployment
       #
       #  Optional variable:
-      #    PELICAN_AUTO_RESTART – Set to 'true' to restart the server after deploy
+      #    PELICAN_AUTO_RELOAD – Set to 'true' to run 'vforcepack reload' after deploy
       #
       # ════════════════════════════════════════════════════════════════
       - name: Deploy ForcePack config via Pelican Panel API
@@ -95,7 +95,7 @@ jobs:
           FORCEPACK_PATH: ${{ secrets.FORCEPACK_CONFIG_PATH }}
           PACK_URL: ${{ steps.url.outputs.pack_url }}
           PACK_SHA1: ${{ steps.sha1.outputs.hash }}
-          AUTO_RESTART: ${{ vars.PELICAN_AUTO_RESTART }}
+          AUTO_RELOAD: ${{ vars.PELICAN_AUTO_RELOAD }}
         run: |
           set -e
 
@@ -163,15 +163,22 @@ jobs:
             fi
           }
 
-          # ── Send a power signal to the server ──
-          pelican_power() {
-            local signal="$1"
-            curl -sS -o /dev/null \
-              "${API_BASE}/power" \
+          # ── Send a console command to the server ──
+          pelican_command() {
+            local cmd="$1"
+            local http_code
+            http_code=$(curl -sS -w "%{http_code}" -o /dev/null \
+              "${API_BASE}/command" \
               -X POST \
               -H "Authorization: Bearer ${PELICAN_API_KEY}" \
               -H "Content-Type: application/json" \
-              -d "{\"signal\": \"${signal}\"}"
+              -d "{\"command\": \"${cmd}\"}")
+
+            if [ "$http_code" -lt 200 ] || [ "$http_code" -ge 300 ]; then
+              echo "ERROR: Failed to send command '${cmd}' (HTTP ${http_code})" >&2
+              echo "Make sure the server is online — commands can only be sent to a running server." >&2
+              return 1
+            fi
           }
 
           WORK_DIR=$(mktemp -d)
@@ -201,14 +208,14 @@ jobs:
           echo ""
 
           # ──────────────────────────────────────────
-          #  Restart server (optional)
+          #  Reload ForcePack (optional)
           # ──────────────────────────────────────────
-          if [ "$AUTO_RESTART" = "true" ]; then
-            echo "Sending restart signal to server..."
-            pelican_power "restart"
-            echo "Restart signal sent."
+          if [ "$AUTO_RELOAD" = "true" ]; then
+            echo "Sending 'vforcepack reload' to server console..."
+            pelican_command "vforcepack reload"
+            echo "Reload command sent successfully."
           else
-            echo "Restart your server from the Pelican panel to apply changes."
+            echo "Run 'vforcepack reload' in-game or from the console to apply changes."
           fi
 
           echo ""
