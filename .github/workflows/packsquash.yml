@@ -1,0 +1,215 @@
+name: Optimize & Release Resource Pack
+
+on:
+  push:
+    branches: [main, master]
+
+permissions:
+  contents: write
+
+jobs:
+  packsquash:
+    name: Optimize resource pack
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run PackSquash
+        uses: ComunidadAylas/PackSquash-action@v4
+        with:
+          packsquash_version: latest
+          artifact_name: optimized-pack
+          options: |
+            pack_directory = '.'
+            output_file_path = '/tmp/pack.zip'
+
+      - name: Generate SHA-1 hash
+        id: sha1
+        run: |
+          SHA1=$(sha1sum /tmp/pack.zip | awk '{ print $1 }')
+          SHA1_UPPER=$(echo "$SHA1" | tr '[:lower:]' '[:upper:]')
+          echo "hash=$SHA1_UPPER" >> "$GITHUB_OUTPUT"
+          echo "### Resource Pack SHA-1" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          echo "$SHA1_UPPER" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Create release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: pack-v${{ github.run_number }}
+          name: "Resource Pack Build #${{ github.run_number }}"
+          body: |
+            **Optimized resource pack** — MullV Server Resourcepack
+
+            **SHA-1:** `${{ steps.sha1.outputs.hash }}`
+
+            Use this hash in your ForcePack config:
+            ```
+            urls: ["https://github.com/${{ github.repository }}/releases/download/pack-v${{ github.run_number }}/pack.zip"]
+            hashes: ["${{ steps.sha1.outputs.hash }}"]
+            ```
+
+            Download `pack.zip` below and host it, or use the direct release asset URL.
+          files: /tmp/pack.zip
+
+      - name: Build release download URL
+        id: url
+        run: |
+          REPO="${{ github.repository }}"
+          TAG="pack-v${{ github.run_number }}"
+          PACK_URL="https://github.com/${REPO}/releases/download/${TAG}/pack.zip"
+          echo "pack_url=$PACK_URL" >> "$GITHUB_OUTPUT"
+          echo "### Download URL" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          echo "$PACK_URL" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+      # ════════════════════════════════════════════════════════════════
+      #  Auto-deploy ForcePack config via Pelican Panel API
+      # ════════════════════════════════════════════════════════════════
+      #
+      #  Required secrets (Settings → Secrets and variables → Actions):
+      #    PELICAN_PANEL_URL     – Your panel URL (e.g. https://panel.example.com)
+      #    PELICAN_API_KEY       – Client API key (Account → API Credentials)
+      #    PELICAN_SERVER_UUID   – Server UUID (full UUID from the panel URL)
+      #    FORCEPACK_CONFIG_PATH – Path to ForcePack config.yml inside container
+      #                            (e.g. /plugins/ForcePack/config.yml)
+      #
+      #  Required variable (Settings → Secrets and variables → Variables):
+      #    AUTO_DEPLOY_ENABLED – Set to 'true' to enable deployment
+      #
+      #  Optional variable:
+      #    PELICAN_AUTO_RESTART – Set to 'true' to restart the server after deploy
+      #
+      # ════════════════════════════════════════════════════════════════
+      - name: Deploy ForcePack config via Pelican Panel API
+        if: ${{ vars.AUTO_DEPLOY_ENABLED == 'true' }}
+        env:
+          PELICAN_PANEL_URL: ${{ secrets.PELICAN_PANEL_URL }}
+          PELICAN_API_KEY: ${{ secrets.PELICAN_API_KEY }}
+          PELICAN_SERVER_UUID: ${{ secrets.PELICAN_SERVER_UUID }}
+          FORCEPACK_PATH: ${{ secrets.FORCEPACK_CONFIG_PATH }}
+          PACK_URL: ${{ steps.url.outputs.pack_url }}
+          PACK_SHA1: ${{ steps.sha1.outputs.hash }}
+          AUTO_RESTART: ${{ vars.PELICAN_AUTO_RESTART }}
+        run: |
+          set -e
+
+          PANEL="${PELICAN_PANEL_URL%/}"
+          API_BASE="${PANEL}/api/client/servers/${PELICAN_SERVER_UUID}"
+          FORCEPACK_PATH="${FORCEPACK_PATH:-/plugins/ForcePack/config.yml}"
+
+          echo "=== ForcePack – Pelican Panel Deploy ==="
+          echo "Pack URL:  $PACK_URL"
+          echo "Pack SHA1: $PACK_SHA1"
+          echo "Panel:     $PANEL"
+          echo "Server:    $PELICAN_SERVER_UUID"
+          echo "Config:    $FORCEPACK_PATH"
+          echo ""
+
+          # ── Helper: URL-encode a file path for query params ──
+          urlencode() {
+            python3 -c "import urllib.parse, sys; print(urllib.parse.quote(sys.argv[1], safe=''))" "$1"
+          }
+
+          # ── Read a file from the server ──
+          pelican_read_file() {
+            local file_path="$1"
+            local encoded
+            encoded=$(urlencode "$file_path")
+
+            local http_code
+            local response
+            response=$(mktemp)
+
+            http_code=$(curl -sS -w "%{http_code}" -o "$response" \
+              "${API_BASE}/files/contents?file=${encoded}" \
+              -H "Authorization: Bearer ${PELICAN_API_KEY}" \
+              -H "Accept: text/plain")
+
+            if [ "$http_code" -lt 200 ] || [ "$http_code" -ge 300 ]; then
+              echo "ERROR: Failed to read '${file_path}' (HTTP ${http_code})" >&2
+              cat "$response" >&2
+              rm -f "$response"
+              return 1
+            fi
+
+            cat "$response"
+            rm -f "$response"
+          }
+
+          # ── Write a file to the server ──
+          pelican_write_file() {
+            local file_path="$1"
+            local content_file="$2"
+            local encoded
+            encoded=$(urlencode "$file_path")
+
+            local http_code
+            http_code=$(curl -sS -w "%{http_code}" -o /dev/null \
+              "${API_BASE}/files/write?file=${encoded}" \
+              -X POST \
+              -H "Authorization: Bearer ${PELICAN_API_KEY}" \
+              -H "Content-Type: text/plain" \
+              --data-binary "@${content_file}")
+
+            if [ "$http_code" -lt 200 ] || [ "$http_code" -ge 300 ]; then
+              echo "ERROR: Failed to write '${file_path}' (HTTP ${http_code})" >&2
+              return 1
+            fi
+          }
+
+          # ── Send a power signal to the server ──
+          pelican_power() {
+            local signal="$1"
+            curl -sS -o /dev/null \
+              "${API_BASE}/power" \
+              -X POST \
+              -H "Authorization: Bearer ${PELICAN_API_KEY}" \
+              -H "Content-Type: application/json" \
+              -d "{\"signal\": \"${signal}\"}"
+          }
+
+          WORK_DIR=$(mktemp -d)
+          trap 'rm -rf "$WORK_DIR"' EXIT
+
+          # ──────────────────────────────────────────
+          #  Update ForcePack config.yml
+          # ──────────────────────────────────────────
+          echo "Reading ForcePack config: ${FORCEPACK_PATH}..."
+          pelican_read_file "$FORCEPACK_PATH" > "${WORK_DIR}/config.yml"
+
+          echo "Patching urls and hashes..."
+
+          # ForcePack uses YAML lists:
+          #   urls: ["https://example.com/pack.zip"]
+          #   hashes: ["ABCDEF1234567890..."]
+          sed -i "s|urls:.*|urls: [\"${PACK_URL}\"]|" "${WORK_DIR}/config.yml"
+          sed -i "s|hashes:.*|hashes: [\"${PACK_SHA1}\"]|" "${WORK_DIR}/config.yml"
+
+          echo "Writing ForcePack config..."
+          pelican_write_file "$FORCEPACK_PATH" "${WORK_DIR}/config.yml"
+
+          echo "ForcePack config deployed successfully."
+          echo ""
+          echo "  Updated values:"
+          grep -E '^\s*(urls|hashes):' "${WORK_DIR}/config.yml" | sed 's/^/    /'
+          echo ""
+
+          # ──────────────────────────────────────────
+          #  Restart server (optional)
+          # ──────────────────────────────────────────
+          if [ "$AUTO_RESTART" = "true" ]; then
+            echo "Sending restart signal to server..."
+            pelican_power "restart"
+            echo "Restart signal sent."
+          else
+            echo "Restart your server from the Pelican panel to apply changes."
+          fi
+
+          echo ""
+          echo "=== Pelican Panel deploy complete ==="
