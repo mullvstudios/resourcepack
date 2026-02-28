@@ -37,6 +37,38 @@ jobs:
           echo "$SHA1_UPPER" >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
 
+      # ════════════════════════════════════════════════════════════════
+      #  Upload to Cloudflare R2
+      # ════════════════════════════════════════════════════════════════
+      #
+      #  Required secrets:
+      #    R2_ACCOUNT_ID       – Cloudflare account ID
+      #    R2_ACCESS_KEY_ID    – R2 API token access key ID
+      #    R2_SECRET_ACCESS_KEY– R2 API token secret access key
+      #    R2_BUCKET_NAME      – R2 bucket name
+      #
+      #  The public URL of your pack (e.g. https://mc.mullv.studio/pack.zip)
+      #  is configured once in your ForcePack config and never changes.
+      #
+      # ════════════════════════════════════════════════════════════════
+      - name: Upload to Cloudflare R2
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          R2_ENDPOINT: https://${{ secrets.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
+          R2_BUCKET: ${{ secrets.R2_BUCKET_NAME }}
+        run: |
+          echo "Uploading pack.zip to Cloudflare R2..."
+          aws s3 cp /tmp/pack.zip "s3://${R2_BUCKET}/pack.zip" \
+            --endpoint-url "$R2_ENDPOINT" \
+            --content-type "application/zip" \
+            --no-progress
+          echo "Upload complete."
+
+          echo "### R2 Upload" >> "$GITHUB_STEP_SUMMARY"
+          echo "✅ \`pack.zip\` uploaded to R2 bucket \`${R2_BUCKET}\`" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Create release
         uses: softprops/action-gh-release@v2
         with:
@@ -47,43 +79,27 @@ jobs:
 
             **SHA-1:** `${{ steps.sha1.outputs.hash }}`
 
-            Use this hash in your ForcePack config:
-            ```
-            urls: ["https://github.com/${{ github.repository }}/releases/download/pack-v${{ github.run_number }}/pack.zip"]
-            hashes: ["${{ steps.sha1.outputs.hash }}"]
-            ```
-
-            Download `pack.zip` below and host it, or use the direct release asset URL.
+            Uploaded to R2 — ForcePack hash updated automatically.
           files: /tmp/pack.zip
-
-      - name: Build release download URL
-        id: url
-        run: |
-          REPO="${{ github.repository }}"
-          TAG="pack-v${{ github.run_number }}"
-          PACK_URL="https://github.com/${REPO}/releases/download/${TAG}/pack.zip"
-          echo "pack_url=$PACK_URL" >> "$GITHUB_OUTPUT"
-          echo "### Download URL" >> "$GITHUB_STEP_SUMMARY"
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
-          echo "$PACK_URL" >> "$GITHUB_STEP_SUMMARY"
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
 
       # ════════════════════════════════════════════════════════════════
       #  Auto-deploy ForcePack config via Pelican Panel API
       # ════════════════════════════════════════════════════════════════
       #
-      #  Required secrets (Settings → Secrets and variables → Actions):
+      #  Required secrets:
       #    PELICAN_PANEL_URL     – Your panel URL (e.g. https://panel.example.com)
       #    PELICAN_API_KEY       – Client API key (Account → API Credentials)
       #    PELICAN_SERVER_UUID   – Server UUID (full UUID from the panel URL)
-      #    FORCEPACK_CONFIG_PATH – Path to ForcePack config.toml inside container
+      #
+      #  Optional secrets:
+      #    FORCEPACK_CONFIG_PATH – Path to config.toml inside the container
       #                            (default: /plugins/forcepack/config.toml)
       #
-      #  Required variable (Settings → Secrets and variables → Variables):
-      #    AUTO_DEPLOY_ENABLED – Set to 'true' to enable deployment
+      #  Required variable:
+      #    AUTO_DEPLOY_ENABLED   – Set to 'true' to enable deployment
       #
       #  Optional variable:
-      #    PELICAN_AUTO_RELOAD – Set to 'true' to run 'vforcepack reload' after deploy
+      #    PELICAN_AUTO_RELOAD   – Set to 'true' to run 'vforcepack reload'
       #
       # ════════════════════════════════════════════════════════════════
       - name: Deploy ForcePack config via Pelican Panel API
@@ -93,7 +109,6 @@ jobs:
           PELICAN_API_KEY: ${{ secrets.PELICAN_API_KEY }}
           PELICAN_SERVER_UUID: ${{ secrets.PELICAN_SERVER_UUID }}
           FORCEPACK_PATH: ${{ secrets.FORCEPACK_CONFIG_PATH }}
-          PACK_URL: ${{ steps.url.outputs.pack_url }}
           PACK_SHA1: ${{ steps.sha1.outputs.hash }}
           AUTO_RELOAD: ${{ vars.PELICAN_AUTO_RELOAD }}
         run: |
@@ -104,10 +119,7 @@ jobs:
           FORCEPACK_PATH="${FORCEPACK_PATH:-/plugins/forcepack/config.toml}"
 
           echo "=== ForcePack – Pelican Panel Deploy ==="
-          echo "Pack URL:  $PACK_URL"
           echo "Pack SHA1: $PACK_SHA1"
-          echo "Panel:     $PANEL"
-          echo "Server:    $PELICAN_SERVER_UUID"
           echo "Config:    $FORCEPACK_PATH"
           echo ""
 
@@ -188,21 +200,19 @@ jobs:
           trap 'rm -rf "$WORK_DIR"' EXIT
 
           # ──────────────────────────────────────────
-          #  Update ForcePack config.toml
+          #  Update [global-pack] hash in config.toml
+          #  URL stays the same (served from R2).
           # ──────────────────────────────────────────
           echo "Reading ForcePack config: ${FORCEPACK_PATH}..."
           pelican_read_file "$FORCEPACK_PATH" > "${WORK_DIR}/config.toml"
 
-          echo "Patching [global-pack] url and hash..."
+          echo "Patching [global-pack] hash..."
 
-          # Use awk to only replace url/hash inside the [global-pack] section,
+          # Use awk to only replace hash inside the [global-pack] section,
           # leaving [unload-pack], [servers.*], [groups.*] etc. untouched.
-          awk -v new_url="$PACK_URL" -v new_hash="$PACK_SHA1" '
+          awk -v new_hash="$PACK_SHA1" '
             /^\[global-pack\][[:space:]]*$/ { in_section=1 }
             /^\[/ && !/^\[global-pack\][[:space:]]*$/ { in_section=0 }
-            in_section && /^[[:space:]]*url[[:space:]]*=/ {
-              sub(/url[[:space:]]*=.*/, "url = \"" new_url "\"")
-            }
             in_section && /^[[:space:]]*hash[[:space:]]*=/ {
               sub(/hash[[:space:]]*=.*/, "hash = \"" new_hash "\"")
             }
@@ -215,8 +225,9 @@ jobs:
 
           echo "ForcePack config deployed successfully."
           echo ""
-          echo "  Updated [global-pack] values:"
-          awk '/^\[global-pack\][[:space:]]*$/{s=1} /^\[/ && !/^\[global-pack\][[:space:]]*$/{s=0} s && /^[[:space:]]*(url|hash)[[:space:]]*=/' "${WORK_DIR}/config.toml" | sed 's/^/    /'
+          echo "  Updated [global-pack] hash:"
+          awk '/^\[global-pack\][[:space:]]*$/{s=1} /^\[/ &&
+ !/^\[global-pack\][[:space:]]*$/{s=0} s && /^[[:space:]]*hash[[:space:]]*=/' "${WORK_DIR}/config.toml" | sed 's/^/    /'
           echo ""
 
           # ──────────────────────────────────────────
