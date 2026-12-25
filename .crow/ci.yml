@@ -1,0 +1,10 @@
+when:
+  - event: pull_request
+  - event: push
+    branch: main
+
+steps:
+  - name: validate-json
+    image: python:3.12-bookworm
+    commands:
+      - "python -c \"import json,pathlib; fs=[p for p in pathlib.Path('.').rglob('*') if p.suffix in ('.json','.mcmeta')]; [json.loads(p.read_text(encoding='utf-8-sig')) for p in fs]; print(len(fs), 'files ok')\""
